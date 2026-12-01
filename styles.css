@@ -1,0 +1,64 @@
+/* X-Vault Injected Action Bar Button Styles (Host Page) */
+
+.xvault-action-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-left: 2px;
+  vertical-align: middle;
+}
+
+.xvault-download-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34.75px;
+  height: 34.75px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--xvault-icon-color, rgb(113, 118, 123));
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.2s ease, color 0.2s ease, transform 0.12s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.xvault-download-btn:hover,
+.xvault-download-btn:focus-visible,
+.xvault-download-btn[aria-expanded="true"] {
+  background-color: rgba(29, 155, 240, 0.12);
+  color: rgb(29, 155, 240);
+}
+
+.xvault-download-btn:active {
+  transform: scale(0.92);
+}
+
+.xvault-download-btn svg {
+  width: 18.75px;
+  height: 18.75px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.xvault-download-btn[data-theme="light"] {
+  --xvault-icon-color: rgb(83, 100, 113);
+}
+
+.xvault-download-btn[data-theme="dim"] {
+  --xvault-icon-color: rgb(139, 152, 165);
+}
+
+.xvault-download-btn[data-theme="lights-out"] {
+  --xvault-icon-color: rgb(113, 118, 123);
+}

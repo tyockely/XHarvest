@@ -1,0 +1,71 @@
+{
+  "manifest_version": 3,
+  "name": "X-Vault (Video Downloader for X/Twitter)",
+  "short_name": "X-Vault",
+  "version": "1.0.0",
+  "description": "Download videos from X/Twitter in your chosen resolution as standard MP4 files with native UI and client-side HLS remuxing.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "x-vault@local.dev",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [
+    "webRequest",
+    "downloads",
+    "storage"
+  ],
+  "host_permissions": [
+    "*://*.x.com/*",
+    "*://*.twitter.com/*",
+    "*://video.twimg.com/*"
+  ],
+  "background": {
+    "scripts": [
+      "lib/lru-cache.js",
+      "lib/filename.js",
+      "lib/m3u8-parser.js",
+      "vendor/xvault-remuxer.js",
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.x.com/*",
+        "*://*.twitter.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "styles.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "X-Vault — Video Downloader",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none';"
+  }
+}

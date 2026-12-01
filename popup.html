@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>X-Vault</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon-32.png" alt="" class="logo" width="24" height="24" />
+        <div>
+          <h1 class="title">X-Vault</h1>
+          <p class="subtitle">X / Twitter Video Downloader</p>
+        </div>
+      </div>
+      <span class="version-badge">MV3</span>
+    </header>
+
+    <section class="section settings-section">
+      <h2 class="section-title">Settings</h2>
+
+      <div class="setting-row">
+        <div class="setting-copy">
+          <div class="setting-label">Auto-select highest quality</div>
+          <div class="setting-hint">Highlights top resolution automatically</div>
+        </div>
+        <label class="switch" aria-label="Auto-select highest quality">
+          <input type="checkbox" id="autoHighestToggle" />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="setting-block">
+        <div class="setting-label">Filename template</div>
+        <div class="template-toggle" role="radiogroup" aria-label="Filename template">
+          <button type="button" class="tpl-btn" data-template="{author}_{id}_{res}.mp4">
+            <code>{author}_{id}_{res}.mp4</code>
+          </button>
+          <button type="button" class="tpl-btn" data-template="{date}_{author}.mp4">
+            <code>{date}_{author}.mp4</code>
+          </button>
+        </div>
+        <div class="template-preview" id="templatePreview">Preview: nasa_1847291047_1280x720.mp4</div>
+      </div>
+    </section>
+
+    <section class="section history-section">
+      <div class="section-header">
+        <h2 class="section-title">Recent Downloads <span class="count-pill" id="historyCount">0</span></h2>
+        <button type="button" class="clear-btn" id="clearHistoryBtn" hidden>Clear</button>
+      </div>
+
+      <div id="historyList" class="history-list">
+        <div class="empty-state">
+          <p class="empty-title">No videos saved yet</p>
+          <p class="empty-desc">Click the download icon on any video post on x.com or twitter.com.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="lib/filename.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

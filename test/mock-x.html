@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>X-Vault Local Test Harness — Mock X/Twitter</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background-color: rgb(0, 0, 0);
+      color: #e7e9ea;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+
+    body[data-theme="light"] {
+      background-color: rgb(255, 255, 255);
+      color: #0f1419;
+      --border: #eff3f4;
+      --surface: #f7f9f9;
+      --muted: #536471;
+    }
+
+    body[data-theme="dim"] {
+      background-color: rgb(21, 32, 43);
+      color: #f7f9f9;
+      --border: #38444d;
+      --surface: #1e2732;
+      --muted: #8b98a5;
+    }
+
+    body[data-theme="lights-out"] {
+      background-color: rgb(0, 0, 0);
+      color: #e7e9ea;
+      --border: #2f3336;
+      --surface: #16181c;
+      --muted: #71767b;
+    }
+
+    .harness-bar {
+      position: sticky;
+      top: 0;
+      z-index: 1000;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 18px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+    }
+
+    .harness-title {
+      font-weight: 800;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .harness-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(29, 155, 240, 0.16);
+      color: #1d9bf0;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .ctrl-btn {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .ctrl-btn:hover,
+    .ctrl-btn.active {
+      border-color: #1d9bf0;
+      color: #1d9bf0;
+      background: rgba(29, 155, 240, 0.12);
+    }
+
+    .layout {
+      max-width: 1080px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: minmax(0, 600px) 380px;
+      gap: 24px;
+      padding: 20px 16px 60px;
+    }
+
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+
+    .timeline {
+      border-left: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+    }
+
+    article[data-testid="tweet"] {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      gap: 12px;
+    }
+
+    .avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #1d9bf0, #00ba7c);
+      color: #fff;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-size: 15px;
+    }
+
+    .tweet-body {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .tweet-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 14px;
+      margin-bottom: 4px;
+      flex-wrap: wrap;
+    }
+
+    .display-name { font-weight: 700; }
+    .handle, .time-link { color: var(--muted); text-decoration: none; font-size: 13.5px; }
+
+    .tweet-text {
+      font-size: 14.5px;
+      line-height: 1.45;
+      margin: 0 0 10px;
+    }
+
+    [data-testid="videoPlayer"] {
+      position: relative;
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #0d131a;
+      aspect-ratio: 16 / 9;
+    }
+
+    [data-testid="videoPlayer"] video {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: cover;
+      background: #0d131a;
+    }
+
+    .video-tag {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(0, 0, 0, 0.72);
+      color: #e7e9ea;
+      pointer-events: none;
+    }
+
+    [role="group"].action-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 8px;
+      max-width: 440px;
+    }
+
+    .native-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 34.75px;
+      padding: 0 8px;
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+
+    .native-btn:hover {
+      color: #1d9bf0;
+      background: rgba(29, 155, 240, 0.1);
+    }
+
+    .native-btn svg {
+      width: 18.75px;
+      height: 18.75px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+    }
+
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .panel {
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      padding: 14px;
+    }
+
+    .panel h2 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      font-weight: 800;
+    }
+
+    .panel p {
+      margin: 0 0 10px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    #verifierVideo {
+      width: 100%;
+      border-radius: 12px;
+      background: #000;
+      border: 1px solid var(--border);
+      display: block;
+    }
+
+    .metrics {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      font-size: 11.5px;
+    }
+
+    .metric {
+      padding: 6px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(127, 127, 127, 0.06);
+    }
+
+    .metric-k { color: var(--muted); font-size: 10.5px; }
+    .metric-v { font-weight: 700; margin-top: 2px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+
+    .status-log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      max-height: 150px;
+      overflow-y: auto;
+      padding: 8px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(0, 0, 0, 0.2);
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    #popupFrame {
+      width: 360px;
+      height: 420px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      display: none;
+      margin-top: 10px;
+    }
+
+    #popupFrame.open { display: block; }
+  </style>
+</head>
+<body data-theme="lights-out">
+  <div class="harness-bar">
+    <div class="harness-title">
+      X-Vault Test Harness
+      <span class="harness-badge">Mock x.com + Local HLS Server</span>
+    </div>
+    <div class="controls">
+      <button type="button" class="ctrl-btn" data-set-theme="light">Light</button>
+      <button type="button" class="ctrl-btn" data-set-theme="dim">Dim</button>
+      <button type="button" class="ctrl-btn active" data-set-theme="lights-out">Lights-Out</button>
+      <button type="button" class="ctrl-btn" id="injectTweetBtn">+ Inject Dynamic Tweet</button>
+      <button type="button" class="ctrl-btn" id="togglePopupBtn">Toggle Popup UI</button>
+    </div>
+  </div>
+
+  <div class="layout">
+    <main class="timeline" id="timeline">
+      <!-- Tweet 1: Pre-captured Multi-Resolution HLS Stream (1280x720 separate audio, 854x480, 640x360) -->
+      <article data-testid="tweet" data-tweet-id="1847291047291047291">
+        <div class="avatar">N</div>
+        <div class="tweet-body">
+          <div class="tweet-head" data-testid="User-Name">
+            <span class="display-name">NASA Lab</span>
+            <span class="handle">@nasa_demo</span>
+            <a class="time-link" href="/nasa_demo/status/1847291047291047291">· 2m</a>
+          </div>
+          <p class="tweet-text">
+            HLS multi-variant video stream (720p HD with separate AAC audio track, 480p, and 360p). Click the X-Vault button below to inspect resolutions and remux locally into MP4!
+          </p>
+          <div data-testid="videoPlayer" data-media-id="1847291047291047291">
+            <span class="video-tag">HLS · 3 variants captured</span>
+            <video
+              muted
+              playsinline
+              controls
+              preload="metadata"
+              poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='360'%3E%3Crect width='640' height='360' fill='%230f172a'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' fill='%231d9bf0' font-family='sans-serif' font-size='22' font-weight='bold'%3EHLS Stream Ready (720p / 480p / 360p)%3C/text%3E%3C/svg%3E"
+              src="/fixtures/video/991234567890123456/1280x720/clip.mp4"
+            ></video>
+          </div>
+          <div role="group" class="action-bar">
+            <button type="button" class="native-btn" data-testid="reply" aria-label="Reply"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>14</button>
+            <button type="button" class="native-btn" data-testid="retweet" aria-label="Repost"><svg viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>42</button>
+            <button type="button" class="native-btn" data-testid="like" aria-label="Like"><svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>318</button>
+            <button type="button" class="native-btn" data-testid="bookmark" aria-label="Bookmark"><svg viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></button>
+            <button type="button" class="native-btn" aria-label="Share post"><svg viewBox="0 0 24 24"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg></button>
+          </div>
+        </div>
+      </article>
+
+      <!-- Tweet 2: Unplayed Stream -> tests "Detecting stream..." fallback & auto muted preload -->
+      <article data-testid="tweet" data-tweet-id="1847299999000000002">
+        <div class="avatar" style="background: linear-gradient(135deg, #8b5cf6, #ec4899);">L</div>
+        <div class="tweet-body">
+          <div class="tweet-head" data-testid="User-Name">
+            <span class="display-name">Lazy Player Demo</span>
+            <span class="handle">@lazy_stream</span>
+            <a class="time-link" href="/lazy_stream/status/1847299999000000002">· 5m</a>
+          </div>
+          <p class="tweet-text">
+            Unplayed video post: clicking X-Vault shows the "Detecting stream..." fallback, triggers muted metadata preload, intercepts the master .m3u8, and loads resolutions live.
+          </p>
+          <div data-testid="videoPlayer" data-media-id="lazy_media_2026" data-lazy-hls="1">
+            <span class="video-tag">Unplayed · Auto-Detect Test</span>
+            <video
+              muted
+              playsinline
+              preload="none"
+              poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='360'%3E%3Crect width='640' height='360' fill='%231e1b4b'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' fill='%23c4b5fd' font-family='sans-serif' font-size='20' font-weight='bold'%3EUnplayed Video (Triggers Auto-Preload)%3C/text%3E%3C/svg%3E"
+            ></video>
+          </div>
+          <div role="group" class="action-bar">
+            <button type="button" class="native-btn" data-testid="reply" aria-label="Reply"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>3</button>
+            <button type="button" class="native-btn" data-testid="retweet" aria-label="Repost"><svg viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>9</button>
+            <button type="button" class="native-btn" data-testid="like" aria-label="Like"><svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>64</button>
+            <button type="button" class="native-btn" data-testid="bookmark" aria-label="Bookmark"><svg viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></button>
+            <button type="button" class="native-btn" aria-label="Share post"><svg viewBox="0 0 24 24"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg></button>
+          </div>
+        </div>
+      </article>
+
+      <!-- Tweet 3: Direct Progressive MP4 -->
+      <article data-testid="tweet" data-tweet-id="991234567890123456">
+        <div class="avatar" style="background: linear-gradient(135deg, #f59e0b, #ef4444);">D</div>
+        <div class="tweet-body">
+          <div class="tweet-head" data-testid="User-Name">
+            <span class="display-name">Direct MP4</span>
+            <span class="handle">@mp4_direct</span>
+            <a class="time-link" href="/mp4_direct/status/991234567890123456">· 12m</a>
+          </div>
+          <p class="tweet-text">
+            Direct progressive .mp4 video post — downloads immediately via browser.downloads.download() without remuxing.
+          </p>
+          <div data-testid="videoPlayer" data-media-id="991234567890123456">
+            <span class="video-tag">Direct Progressive MP4</span>
+            <video
+              muted
+              playsinline
+              controls
+              preload="metadata"
+              src="/fixtures/video/991234567890123456/1280x720/clip.mp4"
+            ></video>
+          </div>
+          <div role="group" class="action-bar">
+            <button type="button" class="native-btn" data-testid="reply" aria-label="Reply"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>7</button>
+            <button type="button" class="native-btn" data-testid="retweet" aria-label="Repost"><svg viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>15</button>
+            <button type="button" class="native-btn" data-testid="like" aria-label="Like"><svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>112</button>
+            <button type="button" class="native-btn" data-testid="bookmark" aria-label="Bookmark"><svg viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></button>
+            <button type="button" class="native-btn" aria-label="Share post"><svg viewBox="0 0 24 24"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg></button>
+          </div>
+        </div>
+      </article>
+    </main>
+
+    <aside class="sidebar">
+      <div class="panel">
+        <h2>Remuxed MP4 Playback Verifier</h2>
+        <p>When you click <strong>MP4</strong> in any X-Vault Shadow DOM popover, the remuxed output loads here for real browser decoding &amp; A/V verification.</p>
+        <video id="verifierVideo" controls playsinline muted></video>
+        <div class="metrics">
+          <div class="metric">
+            <div class="metric-k">Filename</div>
+            <div class="metric-v" id="mFilename">—</div>
+          </div>
+          <div class="metric">
+            <div class="metric-k">Resolution</div>
+            <div class="metric-v" id="mResolution">—</div>
+          </div>
+          <div class="metric">
+            <div class="metric-k">Duration</div>
+            <div class="metric-v" id="mDuration">—</div>
+          </div>
+          <div class="metric">
+            <div class="metric-k">Playback Status</div>
+            <div class="metric-v" id="mPlayback">Waiting...</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Event &amp; Diagnostics Log</h2>
+        <div class="status-log" id="statusLog"></div>
+        <iframe id="popupFrame" src="about:blank" title="X-Vault Popup Preview"></iframe>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 1. WebExtensions browser.* API shim for local browser verification -->
+  <script>
+    (function () {
+      const logEl = document.getElementById('statusLog');
+      function log(msg) {
+        const line = document.createElement('div');
+        line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+        logEl.prepend(line);
+      }
+      window.__harnessLog = log;
+
+      const storageData = {};
+      const runtimeListeners = [];
+      const tabListeners = [];
+      let nextDownloadId = 100;
+
+      window.browser = {
+        storage: {
+          local: {
+            async get(keys) {
+              if (typeof keys === 'string') return { [keys]: storageData[keys] };
+              return { ...storageData };
+            },
+            async set(obj) {
+              Object.assign(storageData, obj);
+            }
+          }
+        },
+        webRequest: {
+          onBeforeRequest: { addListener() {} },
+          onHeadersReceived: { addListener() {} }
+        },
+        tabs: {
+          onRemoved: { addListener() {} },
+          async sendMessage(_tabId, msg) {
+            for (const fn of tabListeners) {
+              try { fn(msg); } catch {}
+            }
+          }
+        },
+        downloads: {
+          onChanged: { addListener() {} },
+          async show(id) {
+            log(`browser.downloads.show(${id}) called`);
+          },
+          async download({ url, filename }) {
+            const id = nextDownloadId++;
+            log(`browser.downloads.download -> ${filename}`);
+            window.__lastDownload = { id, url, filename };
+            verifyRemuxedVideo(url, filename);
+            return id;
+          }
+        },
+        runtime: {
+          onMessage: {
+            addListener(fn) {
+              // Distinguish background router vs content script listener
+              if (!window.__bgRegistered) {
+                runtimeListeners.push(fn);
+              } else {
+                tabListeners.push(fn);
+              }
+            }
+          },
+          async sendMessage(msg) {
+            for (const fn of runtimeListeners) {
+              const res = fn(msg, { tab: { id: 1 } });
+              if (res !== undefined) return await res;
+            }
+            return { ok: false };
+          }
+        }
+      };
+
+      function verifyRemuxedVideo(url, filename) {
+        const video = document.getElementById('verifierVideo');
+        document.getElementById('mFilename').textContent = filename;
+        document.getElementById('mPlayback').textContent = 'Loading...';
+        video.src = url;
+        video.onloadedmetadata = () => {
+          document.getElementById('mResolution').textContent = `${video.videoWidth}x${video.videoHeight}`;
+          document.getElementById('mDuration').textContent = `${video.duration.toFixed(2)}s`;
+          document.getElementById('mPlayback').textContent = 'Metadata OK';
+          log(`Decoded MP4: ${video.videoWidth}x${video.videoHeight}, duration=${video.duration.toFixed(2)}s`);
+          video.play().then(() => {
+            document.getElementById('mPlayback').textContent = 'Playing OK';
+          }).catch(() => {
+            document.getElementById('mPlayback').textContent = 'Ready (Click Play)';
+          });
+        };
+        video.onerror = () => {
+          document.getElementById('mPlayback').textContent = 'Decode Error';
+          log('ERROR: Browser failed to decode MP4');
+        };
+      }
+    })();
+  </script>
+
+  <!-- 2. Load real extension libraries, vendored remuxer, and background.js -->
+  <script src="/lib/lru-cache.js"></script>
+  <script src="/lib/filename.js"></script>
+  <script src="/lib/m3u8-parser.js"></script>
+  <script src="/vendor/xvault-remuxer.js"></script>
+  <script src="/background.js"></script>
+  <script>
+    window.__bgRegistered = true;
+  </script>
+
+  <!-- 3. Load real content.js (MutationObserver + Shadow DOM Popover) -->
+  <script src="/content.js"></script>
+
+  <!-- 4. Seed captured streams & wire harness controls -->
+  <script>
+    (async function () {
+      const origin = window.location.origin;
+      const log = window.__harnessLog;
+
+      // Simulate passive webRequest capture for Tweet 1 (HLS master) & Tweet 3 (progressive MP4)
+      await window.XVaultBackground.processM3u8Url(
+        1,
+        `${origin}/fixtures/video/1847291047291047291/master.m3u8`
+      );
+      window.XVaultBackground.recordDirectMp4(
+        1,
+        `${origin}/fixtures/video/991234567890123456/1280x720/clip.mp4`,
+        230869
+      );
+      log('Captured HLS master playlist (3 variants) & direct progressive MP4');
+
+      // Listen for X-Vault automatic muted preload on Tweet 2 (lazy_media_2026)
+      document.addEventListener('xvault:preload', (e) => {
+        const mediaId = e.detail && e.detail.mediaId;
+        if (mediaId === 'lazy_media_2026') {
+          log('Auto-preload triggered on Tweet 2! Simulating delayed webRequest HLS capture...');
+          setTimeout(async () => {
+            const res = await fetch(`${origin}/fixtures/video/1847291047291047291/master.m3u8`);
+            const text = await res.text();
+            const parsed = window.XVaultM3U8.parseMasterPlaylist(
+              text,
+              `${origin}/fixtures/video/1847291047291047291/master.m3u8`
+            );
+            const enriched = parsed.variants.map((v) => ({
+              ...v,
+              duration: 3.0,
+              estimatedBytes: window.XVaultM3U8.estimateSizeBytes(v.averageBandwidth || v.bandwidth, 3.0)
+            }));
+            const record = window.XVaultBackground.mediaCache.upsertMedia(1, 'lazy_media_2026', {
+              mediaId: 'lazy_media_2026',
+              tabId: 1,
+              masterUrl: `${origin}/fixtures/video/1847291047291047291/master.m3u8`,
+              duration: 3.0,
+              updatedAt: Date.now(),
+              variants: enriched
+            });
+            window.browser.tabs.sendMessage(1, {
+              type: 'XVAULT_STREAMS_UPDATED',
+              mediaId: 'lazy_media_2026',
+              media: record
+            });
+            log('Stream captured for Tweet 2 via preload!');
+          }, 650);
+        }
+      });
+
+      // Theme switcher
+      document.querySelectorAll('[data-set-theme]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const theme = btn.dataset.setTheme;
+          document.body.setAttribute('data-theme', theme);
+          document.querySelectorAll('[data-set-theme]').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          log(`Switched theme to ${theme}`);
+        });
+      });
+
+      // Dynamic Tweet Injector (verifies MutationObserver + zero duplicate buttons)
+      let dynCount = 0;
+      document.getElementById('injectTweetBtn').addEventListener('click', () => {
+        dynCount++;
+        const id = `1847291047291047291`;
+        const tweetNum = 500000 + dynCount;
+        const article = document.createElement('article');
+        article.setAttribute('data-testid', 'tweet');
+        article.dataset.tweetId = String(tweetNum);
+        article.innerHTML = `
+          <div class="avatar" style="background: linear-gradient(135deg, #06b6d4, #3b82f6);">D${dynCount}</div>
+          <div class="tweet-body">
+            <div class="tweet-head" data-testid="User-Name">
+              <span class="display-name">Dynamic Tweet #${dynCount}</span>
+              <span class="handle">@dynamic_user_${dynCount}</span>
+              <a class="time-link" href="/dynamic_user_${dynCount}/status/${tweetNum}">· just now</a>
+            </div>
+            <p class="tweet-text">Dynamically injected tweet #${dynCount} to verify MutationObserver picks up new video posts cleanly without duplicate icons.</p>
+            <div data-testid="videoPlayer" data-media-id="${id}">
+              <span class="video-tag">Dynamic Node #${dynCount}</span>
+              <video muted playsinline controls preload="metadata" src="/fixtures/video/991234567890123456/1280x720/clip.mp4"></video>
+            </div>
+            <div role="group" class="action-bar">
+              <button type="button" class="native-btn" data-testid="reply" aria-label="Reply"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>0</button>
+              <button type="button" class="native-btn" data-testid="like" aria-label="Like"><svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>1</button>
+              <button type="button" class="native-btn" data-testid="bookmark" aria-label="Bookmark"><svg viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></button>
+              <button type="button" class="native-btn" aria-label="Share post"><svg viewBox="0 0 24 24"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg></button>
+            </div>
+          </div>
+        `;
+        document.getElementById('timeline').appendChild(article);
+        log(`Injected dynamic tweet #${dynCount}`);
+      });
+
+      // Popup Preview toggle
+      const popupFrame = document.getElementById('popupFrame');
+      document.getElementById('togglePopupBtn').addEventListener('click', () => {
+        const isOpen = popupFrame.classList.toggle('open');
+        if (isOpen) {
+          popupFrame.src = '/popup.html?harness=1&t=' + Date.now();
+          popupFrame.onload = () => {
+            try {
+              popupFrame.contentWindow.browser = window.browser;
+            } catch {}
+          };
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
