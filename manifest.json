@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "X-Vault (Video Downloader for X/Twitter)",
   "short_name": "X-Vault",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Download videos from X/Twitter in your chosen resolution as standard MP4 files with native UI and client-side HLS remuxing.",
   "browser_specific_settings": {
     "gecko": {

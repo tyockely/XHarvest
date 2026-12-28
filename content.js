@@ -1,6 +1,8 @@
 /**
  * X-Vault Content Script
- * - Performant MutationObserver for <article data-testid="tweet"> containing [data-testid="videoPlayer"]
+ * - Dual-UI support for both X's new Tailwind/XDS/Base UI redesign (group/post, data-engagement-action,
+ *   data-slot, data-href, color-space themes) and legacy x.com/twitter.com DOM structures
+ * - Performant batched MutationObserver with React hydration recovery
  * - Native-feeling action bar download button matching Light / Dim / Lights-Out themes
  * - Compact Shadow DOM popover menu for resolution selection, URL copy, and live HLS remux progress
  * - Built with safe DOM APIs only (zero innerHTML assignments for strict Mozilla AMO linter compliance)
@@ -86,22 +88,206 @@
   }
 
   /* =========================================================================
-   * Theme Detection (Light / Dim / Lights-Out)
+   * Dual-UI Selectors (New XDS / Tailwind UI + Legacy x.com UI)
    * ========================================================================= */
 
-  function detectTheme() {
-    const bg =
-      (document.body && getComputedStyle(document.body).backgroundColor) ||
-      getComputedStyle(document.documentElement).backgroundColor ||
-      '';
-    const match = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-    if (!match) return 'lights-out';
-    const r = parseInt(match[1], 10);
-    const g = parseInt(match[2], 10);
-    const b = parseInt(match[3], 10);
+  const EMBEDDED_TWEET_SELECTOR = '[data-slot="embedded-tweet-frame"]';
+  const VIDEO_CONTAINER_SELECTOR = [
+    '[data-testid="videoPlayer"]',
+    '[data-testid="videoComponent"]',
+    '[data-testid="videoPlayerContainer"]',
+    '[data-slot*="video"]',
+    '[role="group"][aria-label="Video"]'
+  ].join(', ');
+  const VIDEO_MEDIA_SELECTOR = `${VIDEO_CONTAINER_SELECTOR}, video, img[src*="_video_thumb/"], img[alt="Video thumbnail"], [data-icon="icon-player-play"]`;
+  const XDS_ACTION_SELECTOR = [
+    '[data-engagement-action="reply"]',
+    '[data-engagement-action="retweet"]',
+    '[data-engagement-action="repost"]',
+    '[data-engagement-action="like"]',
+    '[data-engagement-action="unlike"]',
+    '[data-engagement-action="bookmark"]',
+    '[data-engagement-action="unbookmark"]',
+    '[data-engagement-action="removeBookmark"]',
+    '[data-engagement-action="share"]'
+  ].join(', ');
+  const LEGACY_ACTION_SELECTOR = [
+    '[data-testid="like"]',
+    '[data-testid="unlike"]',
+    '[data-testid="bookmark"]',
+    '[data-testid="removeBookmark"]',
+    '[data-testid="reply"]',
+    '[data-testid="retweet"]',
+    '[data-testid="unretweet"]',
+    '[data-testid="share"]'
+  ].join(', ');
+  const ACTION_BUTTON_SELECTOR = [
+    XDS_ACTION_SELECTOR,
+    LEGACY_ACTION_SELECTOR,
+    'button[aria-label*="Share"]',
+    '[role="button"][aria-label*="Share"]',
+    'button[aria-label*="Bookmark"]',
+    '[role="button"][aria-label*="Bookmark"]'
+  ].join(', ');
+  const BOOKMARK_BUTTON_SELECTOR = [
+    '[data-engagement-action="bookmark"]',
+    '[data-engagement-action="unbookmark"]',
+    '[data-engagement-action="removeBookmark"]',
+    '[data-testid="bookmark"]',
+    '[data-testid="removeBookmark"]',
+    'button[aria-label*="Bookmark"]',
+    '[role="button"][aria-label*="Bookmark"]'
+  ].join(', ');
+  const SHARE_BUTTON_SELECTOR = [
+    '[data-engagement-action="share"]',
+    '[data-testid="share"]',
+    'button[aria-label*="Share"]',
+    '[role="button"][aria-label*="Share"]'
+  ].join(', ');
+  const LIKE_BUTTON_SELECTOR = [
+    '[data-engagement-action="like"]',
+    '[data-engagement-action="unlike"]',
+    '[data-testid="like"]',
+    '[data-testid="unlike"]'
+  ].join(', ');
+  const RESERVED_HANDLE_PATHS = new Set([
+    'home',
+    'explore',
+    'notifications',
+    'messages',
+    'i',
+    'search',
+    'settings',
+    'compose',
+    'hashtag',
+    'lists',
+    'bookmarks',
+    'communities',
+    'premium',
+    'grok',
+    'jobs',
+    'tos',
+    'privacy',
+    'intent',
+    'login',
+    'signup',
+    'logout'
+  ]);
+
+  /* =========================================================================
+   * Theme Detection (Light / Dim / Lights-Out across RGB, sRGB & OKLCH)
+   * ========================================================================= */
+
+  function parseAlpha(raw) {
+    if (raw == null || raw === '') return 1;
+    const str = String(raw).trim();
+    if (str.endsWith('%')) {
+      const n = parseFloat(str.slice(0, -1));
+      return Number.isFinite(n) ? n / 100 : 1;
+    }
+    const n = parseFloat(str);
+    return Number.isFinite(n) ? n : 1;
+  }
+
+  function classifyRgb(r, g, b) {
     if (r > 200 && g > 200 && b > 200) return 'light';
     if (r <= 12 && g <= 12 && b <= 12) return 'lights-out';
+    const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    if (luminance > 0.55) return 'light';
+    if (luminance <= 0.05) return 'lights-out';
     return 'dim';
+  }
+
+  function parseThemeFromCssColor(bg) {
+    if (!bg || typeof bg !== 'string') return null;
+    const trimmed = bg.trim().toLowerCase();
+    if (!trimmed || trimmed === 'transparent' || trimmed === 'none') return null;
+
+    // rgb(r, g, b) / rgba(r, g, b, a) / rgb(r g b / a)
+    const rgbMatch = trimmed.match(
+      /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/
+    );
+    if (rgbMatch) {
+      if (parseAlpha(rgbMatch[4]) <= 0.05) return null;
+      return classifyRgb(
+        parseFloat(rgbMatch[1]),
+        parseFloat(rgbMatch[2]),
+        parseFloat(rgbMatch[3])
+      );
+    }
+
+    // color(srgb r g b [/ a])
+    const srgbMatch = trimmed.match(
+      /^color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+%?))?\s*\)$/
+    );
+    if (srgbMatch) {
+      if (parseAlpha(srgbMatch[4]) <= 0.05) return null;
+      return classifyRgb(
+        parseFloat(srgbMatch[1]) * 255,
+        parseFloat(srgbMatch[2]) * 255,
+        parseFloat(srgbMatch[3]) * 255
+      );
+    }
+
+    // oklch(L C H [/ a]) — used by Tailwind v4 / modern XDS
+    const oklchMatch = trimmed.match(
+      /^oklch\(\s*([\d.]+%?)\s+([\d.]+|none)\s+([\d.]+|none)(?:\s*\/\s*([\d.]+%?))?\s*\)$/
+    );
+    if (oklchMatch) {
+      if (parseAlpha(oklchMatch[4]) <= 0.05) return null;
+      const rawL = oklchMatch[1];
+      const lightness = rawL.endsWith('%') ? parseFloat(rawL) / 100 : parseFloat(rawL);
+      if (!Number.isFinite(lightness)) return null;
+      if (lightness > 0.78) return 'light';
+      if (lightness <= 0.08) return 'lights-out';
+      return 'dim';
+    }
+
+    return null;
+  }
+
+  function detectTheme() {
+    const roots = [document.body, document.documentElement].filter(Boolean);
+    let explicitDark = false;
+    for (const root of roots) {
+      const explicit = (
+        root.getAttribute('data-theme') ||
+        root.getAttribute('data-color-mode') ||
+        ''
+      ).toLowerCase();
+      if (explicit === 'light') return 'light';
+      if (explicit === 'dim') return 'dim';
+      if (explicit === 'lights-out') return 'lights-out';
+      if (explicit === 'dark') explicitDark = true;
+    }
+
+    const colorCandidates = [
+      document.body,
+      document.documentElement,
+      document.querySelector('main'),
+      document.querySelector('#react-root, #root')
+    ].filter(Boolean);
+
+    for (const node of colorCandidates) {
+      const parsed = parseThemeFromCssColor(getComputedStyle(node).backgroundColor);
+      if (parsed) return parsed;
+    }
+
+    if (explicitDark) return 'lights-out';
+
+    for (const root of roots) {
+      if (root.classList.contains('light')) return 'light';
+      if (root.classList.contains('dark')) return 'lights-out';
+    }
+
+    const scheme = (getComputedStyle(document.documentElement).colorScheme || '').toLowerCase();
+    if (scheme.includes('light') && !scheme.includes('dark')) return 'light';
+    if (scheme.includes('dark') && !scheme.includes('light')) return 'lights-out';
+
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+      return 'light';
+    }
+    return 'lights-out';
   }
 
   let currentTheme = detectTheme();
@@ -135,9 +321,11 @@
     const patterns = [
       /\/ext_tw_video_thumb\/(\d+)\//i,
       /\/amplify_video_thumb\/(\d+)\//i,
+      /\/dm_video_thumb\/(\d+)\//i,
       /\/tweet_video_thumb\/([A-Za-z0-9_-]+)/i,
       /\/ext_tw_video\/(\d+)\//i,
       /\/amplify_video\/(\d+)\//i,
+      /\/dm_video\/(\d+)\//i,
       /\/tweet_video\/([A-Za-z0-9_-]+)/i,
       /\/fixtures\/video\/([A-Za-z0-9_-]+)\//i
     ];
@@ -148,32 +336,236 @@
     return null;
   }
 
-  function extractTweetMeta(article) {
-    let author = 'x_user';
-    let tweetId = article.dataset.tweetId || '';
-
-    const statusLink = article.querySelector('a[href*="/status/"]');
-    if (statusLink) {
-      const href = statusLink.getAttribute('href') || '';
-      const m = href.match(/\/([^/?#]+)\/status\/(\d+)/);
-      if (m) {
-        if (m[1] && m[1] !== 'i') author = m[1];
-        if (m[2]) tweetId = m[2];
+  function isInsideEmbeddedFrame(el, rootContainer) {
+    let cur = el && el.parentElement;
+    while (cur && cur !== rootContainer) {
+      if (cur.matches && cur.matches(EMBEDDED_TWEET_SELECTOR)) {
+        return true;
       }
+      if (cur.getAttribute && cur.getAttribute('role') === 'article') {
+        return true;
+      }
+      // On live x-web timeline posts, div[role="article"] directly wraps its own <article role="none">.
+      // Only treat an <article> as an embedded quote tweet if it is NOT that direct wrapper child.
+      if (cur.tagName === 'ARTICLE') {
+        const isOwnInnerArticle =
+          cur.parentElement === rootContainer &&
+          rootContainer.getAttribute &&
+          rootContainer.getAttribute('role') === 'article';
+        if (!isOwnInnerArticle) {
+          return true;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function pickBestVideoElement(videos) {
+    if (!videos || videos.length === 0) return null;
+    if (videos.length === 1) return videos[0];
+
+    // Prefer actively playing video (e.g., in multi-video carousels)
+    for (let i = 0; i < videos.length; i++) {
+      const v = videos[i];
+      if (v.paused === false && !v.ended) return v;
     }
 
+    // Otherwise pick the video with the largest visible area in the viewport
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    let best = videos[0];
+    let bestArea = -1;
+    for (let i = 0; i < videos.length; i++) {
+      const v = videos[i];
+      if (typeof v.getBoundingClientRect !== 'function') continue;
+      const r = v.getBoundingClientRect();
+      const ix = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+      const iy = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+      const area = ix * iy;
+      if (area > bestArea) {
+        bestArea = area;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  function findVideoTarget(container) {
+    if (!container || !container.querySelectorAll) return null;
+
+    const pickFromScope = (allowEmbedded) => {
+      const isAllowed = (node) => allowEmbedded || !isInsideEmbeddedFrame(node, container);
+
+      const videos = Array.from(container.querySelectorAll('video')).filter(isAllowed);
+      if (videos.length > 0) {
+        const v = pickBestVideoElement(videos);
+        const player = (v.closest && v.closest(VIDEO_CONTAINER_SELECTOR)) || v.parentElement || v;
+        const posterImg =
+          (player &&
+            player.querySelector &&
+            (player.querySelector('img[src*="_video_thumb/"]') ||
+              player.querySelector('img[alt="Video thumbnail"]') ||
+              player.querySelector('img'))) ||
+          null;
+        return { player, video: v, posterImg, inEmbedded: isInsideEmbeddedFrame(v, container) };
+      }
+
+      const players = Array.from(container.querySelectorAll(VIDEO_CONTAINER_SELECTOR)).filter(isAllowed);
+      if (players.length > 0) {
+        const p = players[0];
+        const video = p.querySelector('video');
+        const posterImg =
+          p.querySelector('img[src*="_video_thumb/"]') ||
+          p.querySelector('img[alt="Video thumbnail"]') ||
+          p.querySelector('img');
+        return { player: p, video, posterImg, inEmbedded: isInsideEmbeddedFrame(p, container) };
+      }
+
+      const thumbs = Array.from(
+        container.querySelectorAll('img[src*="_video_thumb/"], img[alt="Video thumbnail"]')
+      ).filter(isAllowed);
+      if (thumbs.length > 0) {
+        const img = thumbs[0];
+        const player = (img.closest && img.closest(VIDEO_CONTAINER_SELECTOR)) || img.parentElement || img;
+        return { player, video: null, posterImg: img, inEmbedded: isInsideEmbeddedFrame(img, container) };
+      }
+
+      const playIcons = Array.from(container.querySelectorAll('[data-icon="icon-player-play"]')).filter(isAllowed);
+      if (playIcons.length > 0) {
+        const icon = playIcons[0];
+        const player = (icon.closest && icon.closest(VIDEO_CONTAINER_SELECTOR)) || icon.parentElement || icon;
+        const posterImg =
+          (player &&
+            player.querySelector &&
+            (player.querySelector('img[src*="_video_thumb/"]') ||
+              player.querySelector('img[alt="Video thumbnail"]') ||
+              player.querySelector('img'))) ||
+          null;
+        return { player, video: null, posterImg, inEmbedded: isInsideEmbeddedFrame(icon, container) };
+      }
+
+      return null;
+    };
+
+    return pickFromScope(false) || pickFromScope(true);
+  }
+
+  function hasVideoMedia(container) {
+    return Boolean(findVideoTarget(container));
+  }
+
+  function extractStatusFromPath(rawPath) {
+    if (!rawPath) return null;
+    const m = String(rawPath).match(/\/([^/?#]+)\/status\/(\d+)/);
+    if (!m) return null;
+    return {
+      author: m[1] && m[1] !== 'i' ? m[1] : '',
+      tweetId: m[2] || ''
+    };
+  }
+
+  function extractBackgroundImageUrl(node) {
+    if (!node || node.nodeType !== 1) return '';
+    const inlineBg = node.style && node.style.backgroundImage;
+    const bg = inlineBg || (typeof getComputedStyle === 'function' ? getComputedStyle(node).backgroundImage : '');
+    if (!bg || bg === 'none') return '';
+    const m = bg.match(/url\(["']?([^"')]+)["']?\)/i);
+    return m && m[1] ? m[1] : '';
+  }
+
+  function extractTweetMeta(article) {
+    let author = 'x_user';
+    let tweetId = (article && article.dataset && article.dataset.tweetId) || '';
+
+    const applyStatus = (info) => {
+      if (!info) return;
+      if (author === 'x_user' && info.author) author = info.author;
+      if (!tweetId && info.tweetId) tweetId = info.tweetId;
+    };
+
+    // 1. Status URL from container itself (new XDS UI uses data-href on role="link" or article)
+    if (article && article.getAttribute) {
+      applyStatus(extractStatusFromPath(article.getAttribute('data-href')));
+    }
+
+    // 2. Status links inside container (prefer non-embedded links first, supporting both href and data-href)
+    const collectStatusLinks = (allowEmbedded) => {
+      const links = article.querySelectorAll('a[href*="/status/"], [data-href*="/status/"]');
+      for (let i = 0; i < links.length; i++) {
+        const link = links[i];
+        if (!allowEmbedded && isInsideEmbeddedFrame(link, article)) continue;
+        const raw = link.getAttribute('href') || link.getAttribute('data-href') || '';
+        const info = extractStatusFromPath(raw);
+        if (info) {
+          applyStatus(info);
+          if (author !== 'x_user' && tweetId) return true;
+        }
+      }
+      return false;
+    };
+
+    if (author === 'x_user' || !tweetId) {
+      collectStatusLinks(false);
+    }
+
+    // 3. Fallback to window.location.pathname on post detail / video modal routes
+    if (author === 'x_user' || !tweetId) {
+      applyStatus(extractStatusFromPath(window.location && window.location.pathname));
+    }
+
+    // 4. Fallback to embedded status link if outer post had none
+    if (author === 'x_user' || !tweetId) {
+      collectStatusLinks(true);
+    }
+
+    // 5. Author handle fallbacks (legacy User-Name + new XDS @handle / profile link)
     if (author === 'x_user') {
       const userNameNode = article.querySelector('[data-testid="User-Name"]');
-      if (userNameNode) {
+      if (userNameNode && !isInsideEmbeddedFrame(userNameNode, article)) {
         const handleMatch = userNameNode.textContent.match(/@([A-Za-z0-9_]+)/);
         if (handleMatch) author = handleMatch[1];
       }
     }
 
-    const player = article.querySelector('[data-testid="videoPlayer"]');
-    const video = player ? player.querySelector('video') : article.querySelector('video');
-    const posterImg = player ? player.querySelector('img') : null;
-    const poster = (video && video.poster) || (posterImg && posterImg.src) || '';
+    if (author === 'x_user') {
+      const spans = article.querySelectorAll('a, span');
+      for (let i = 0; i < spans.length; i++) {
+        const node = spans[i];
+        if (isInsideEmbeddedFrame(node, article)) continue;
+        const text = (node.textContent || '').trim();
+        const m = text.match(/^@([A-Za-z0-9_]{1,15})$/);
+        if (m) {
+          author = m[1];
+          break;
+        }
+      }
+    }
+
+    if (author === 'x_user') {
+      const profileLinks = article.querySelectorAll('a[href^="/"], [role="link"][data-href^="/"]');
+      for (let i = 0; i < profileLinks.length; i++) {
+        const link = profileLinks[i];
+        if (isInsideEmbeddedFrame(link, article)) continue;
+        const raw = link.getAttribute('href') || link.getAttribute('data-href') || '';
+        const m = raw.match(/^\/([A-Za-z0-9_]{1,15})(?:$|[?#])/);
+        if (m && !RESERVED_HANDLE_PATHS.has(m[1].toLowerCase())) {
+          author = m[1];
+          break;
+        }
+      }
+    }
+
+    const target = findVideoTarget(article);
+    const player = target ? target.player : null;
+    const video = target ? target.video : null;
+    const posterImg = target ? target.posterImg : null;
+    const poster =
+      (video && video.poster) ||
+      (posterImg && posterImg.src) ||
+      extractBackgroundImageUrl(player) ||
+      (video && extractBackgroundImageUrl(video.parentElement)) ||
+      '';
 
     let directMp4Url = '';
     if (video) {
@@ -188,8 +580,8 @@
     }
 
     const mediaId =
-      (player && player.dataset.mediaId) ||
-      (video && video.dataset.mediaId) ||
+      (player && player.dataset && player.dataset.mediaId) ||
+      (video && video.dataset && video.dataset.mediaId) ||
       extractMediaIdFromUrl(poster) ||
       extractMediaIdFromUrl(directMp4Url) ||
       '';
@@ -210,7 +602,14 @@
 
   async function triggerBriefMutedPreload(meta) {
     const video = meta.video;
-    if (!video) return;
+    if (!video) {
+      if (meta.player && typeof meta.player.dispatchEvent === 'function') {
+        meta.player.dispatchEvent(
+          new CustomEvent('xvault:preload', { bubbles: true, detail: { mediaId: meta.mediaId } })
+        );
+      }
+      return;
+    }
 
     video.dispatchEvent(new CustomEvent('xvault:preload', { bubbles: true, detail: { mediaId: meta.mediaId } }));
 
@@ -1015,24 +1414,112 @@
   }
 
   /* =========================================================================
-   * Native Action Bar Button Injection
+   * Native Action Bar Button Injection (Dual-UI: New XDS/Tailwind + Legacy)
    * ========================================================================= */
 
+  function lowestCommonAncestor(nodeA, nodeB, limit) {
+    if (!nodeA || !nodeB) return limit || null;
+    const ancestors = new Set();
+    let cur = nodeA;
+    while (cur) {
+      ancestors.add(cur);
+      if (cur === limit) break;
+      cur = cur.parentElement;
+    }
+    cur = nodeB;
+    while (cur) {
+      if (ancestors.has(cur)) return cur;
+      if (cur === limit) break;
+      cur = cur.parentElement;
+    }
+    return limit || null;
+  }
+
+  function directChildContaining(parent, descendant) {
+    if (!parent || !descendant) return null;
+    let cur = descendant;
+    while (cur && cur.parentElement !== parent) {
+      cur = cur.parentElement;
+    }
+    return cur && cur.parentElement === parent ? cur : null;
+  }
+
+  function isVideoPlayerGroup(group) {
+    if (!group || !group.getAttribute) return false;
+    const label = (group.getAttribute('aria-label') || '').trim().toLowerCase();
+    if (label === 'video' || label === 'embedded video') return true;
+    return Boolean(group.querySelector && group.querySelector('video'));
+  }
+
   function findActionBar(article) {
-    const groups = article.querySelectorAll('[role="group"]');
-    if (groups.length === 0) return null;
+    if (!article || !article.querySelectorAll) return null;
+
+    const groups = Array.from(article.querySelectorAll('[role="group"]')).filter(
+      (g) => !isInsideEmbeddedFrame(g, article) && !isVideoPlayerGroup(g)
+    );
+
+    // 1. Highest priority: [role="group"] containing x-web [data-engagement-action] controls
     for (let i = groups.length - 1; i >= 0; i--) {
       const g = groups[i];
-      if (
-        g.querySelector('[data-testid="like"], [data-testid="unlike"], [data-testid="bookmark"], [data-testid="reply"], [aria-label*="Share"]')
-      ) {
+      const btn = g.querySelector(XDS_ACTION_SELECTOR);
+      if (btn && !btn.closest('.xvault-action-slot')) {
         return g;
       }
     }
-    return groups[groups.length - 1];
+
+    // 2. Legacy priority: [role="group"] containing legacy data-testid engagement controls
+    for (let i = groups.length - 1; i >= 0; i--) {
+      const g = groups[i];
+      const btn = g.querySelector(LEGACY_ACTION_SELECTOR);
+      if (btn && !btn.closest('.xvault-action-slot')) {
+        return g;
+      }
+    }
+
+    // 3. Generic aria-label fallback on [role="group"]
+    for (let i = groups.length - 1; i >= 0; i--) {
+      const g = groups[i];
+      const btn = g.querySelector(ACTION_BUTTON_SELECTOR);
+      if (btn && !btn.closest('.xvault-action-slot')) {
+        return g;
+      }
+    }
+
+    // 4. Fallback: Action rows that omit role="group"
+    const actionBtns = Array.from(article.querySelectorAll(ACTION_BUTTON_SELECTOR)).filter(
+      (btn) => !isInsideEmbeddedFrame(btn, article) && !btn.closest('.xvault-action-slot')
+    );
+    if (actionBtns.length >= 2) {
+      const lca = lowestCommonAncestor(actionBtns[0], actionBtns[actionBtns.length - 1], article);
+      if (lca && lca !== article && !lca.querySelector('video')) {
+        return lca;
+      }
+    }
+
+    return null;
   }
 
-  function createDownloadSlot(article) {
+  function detectActionBarUI(actionBar, article) {
+    const isXds =
+      (actionBar && actionBar.querySelector(XDS_ACTION_SELECTOR)) ||
+      (actionBar && actionBar.querySelector('.x-engagement-button, .x-engagement-pill')) ||
+      (article && article.getAttribute && article.getAttribute('role') === 'article') ||
+      (article && article.matches && article.matches('article[class*="group/post"]')) ||
+      (article && article.querySelector && article.querySelector('[data-slot]')) ||
+      (article && article.matches && !article.matches('article[data-testid="tweet"]'));
+
+    if (!isXds) return 'legacy';
+
+    // Focal /status/<id> posts on x-web use taller 40px (h-10) engagement pills
+    const hasTallPill =
+      actionBar &&
+      Array.from(actionBar.querySelectorAll('.x-engagement-pill')).some(
+        (pill) => pill.classList && pill.classList.contains('h-10')
+      );
+    return hasTallPill ? 'xds-focal' : 'xds';
+  }
+
+  function createDownloadSlot(article, uiMode = 'xds') {
     const btn = el(
       'button',
       {
@@ -1042,10 +1529,19 @@
         'aria-expanded': 'false',
         title: 'Download video (X-Vault)',
         'data-testid': 'xvault-download-button',
-        'data-theme': currentTheme
+        'data-navigation-stop': '',
+        'data-theme': currentTheme,
+        'data-ui': uiMode
       },
       [createDownloadSvg()]
     );
+
+    const stopNav = (e) => {
+      e.stopPropagation();
+    };
+    btn.addEventListener('pointerdown', stopNav);
+    btn.addEventListener('mousedown', stopNav);
+    btn.addEventListener('mouseup', stopNav);
 
     btn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -1053,12 +1549,158 @@
       openPopoverForTweet(article, btn);
     });
 
-    return el('div', { className: 'xvault-action-slot' }, [btn]);
+    btn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.stopPropagation();
+      }
+    });
+
+    return el(
+      'div',
+      {
+        className: 'xvault-action-slot',
+        'data-ui': uiMode,
+        'data-xvault-slot': '1',
+        'data-navigation-stop': ''
+      },
+      [btn]
+    );
+  }
+
+  function insertDownloadSlot(actionBar, slot, uiMode = 'xds') {
+    const bookmarkEl = actionBar.querySelector(BOOKMARK_BUTTON_SELECTOR);
+    const shareEl = actionBar.querySelector(SHARE_BUTTON_SELECTOR);
+
+    if (uiMode === 'xds' || uiMode === 'xds-focal') {
+      // On x-web timeline posts, Bookmark & Share sit in a dedicated right-hand flex cluster
+      // (div.flex.shrink-0.items-center). Append at the end of that cluster so React's sibling
+      // reconciliation and @max-[290px]:[&>:not(:last-child)]:flex-auto stay intact.
+      if (bookmarkEl && shareEl) {
+        const cluster = lowestCommonAncestor(bookmarkEl, shareEl, actionBar);
+        if (cluster && cluster !== actionBar) {
+          cluster.appendChild(slot);
+          return;
+        }
+      }
+
+      // On x-web focal /status/<id> posts, Bookmark is a flex-1 column and Share is a direct
+      // child button at the end of actionBar. Append right after Share (end of actionBar) so
+      // it sits flush next to Share and remains :last-child.
+      if (shareEl) {
+        const shareChild = directChildContaining(actionBar, shareEl);
+        if (shareChild && shareChild.parentElement === actionBar) {
+          actionBar.insertBefore(slot, shareChild.nextSibling);
+          return;
+        }
+      }
+
+      actionBar.appendChild(slot);
+      return;
+    }
+
+    // Legacy x.com layout: insert directly after Bookmark (before Share)
+    if (bookmarkEl && shareEl) {
+      const cluster = lowestCommonAncestor(bookmarkEl, shareEl, actionBar) || actionBar;
+      const bookmarkChild = directChildContaining(cluster, bookmarkEl);
+      if (bookmarkChild && bookmarkChild.parentElement === cluster) {
+        cluster.insertBefore(slot, bookmarkChild.nextSibling);
+        return;
+      }
+    }
+
+    if (bookmarkEl) {
+      const bookmarkChild = directChildContaining(actionBar, bookmarkEl);
+      if (bookmarkChild && bookmarkChild.parentElement === actionBar) {
+        actionBar.insertBefore(slot, bookmarkChild.nextSibling);
+        return;
+      }
+    }
+
+    if (shareEl) {
+      const shareChild = directChildContaining(actionBar, shareEl);
+      if (shareChild && shareChild.parentElement === actionBar) {
+        actionBar.insertBefore(slot, shareChild);
+        return;
+      }
+    }
+
+    actionBar.appendChild(slot);
+  }
+
+  function findPostContainer(node) {
+    if (!node) return null;
+    const startEl = node.nodeType === 1 ? node : node.parentElement;
+    if (!startEl || !startEl.closest) return null;
+
+    // 1. Live x-web timeline/reply wrapper: <div role="article" data-href="/.../status/...">
+    //    which wraps <article role="none">. Prefer the outer role="article" wrapper when it
+    //    directly owns the post (and has an action bar).
+    const roleArticle = startEl.closest('[role="article"]');
+    if (roleArticle && roleArticle.tagName !== 'ARTICLE') {
+      const outerRoleArticle =
+        roleArticle.parentElement && roleArticle.parentElement.closest('[role="article"]');
+      if (outerRoleArticle && !findActionBar(roleArticle)) {
+        return outerRoleArticle;
+      }
+      if (findActionBar(roleArticle)) {
+        return roleArticle;
+      }
+    }
+
+    // 2. Semantic <article> post (focal /status/<id> posts on x-web + legacy article[data-testid="tweet"])
+    const article = startEl.closest('article');
+    if (article) {
+      // If this <article role="none"> is wrapped by a div[role="article"], use that outer wrapper
+      const parentRoleArticle =
+        article.parentElement &&
+        article.parentElement.getAttribute &&
+        article.parentElement.getAttribute('role') === 'article'
+          ? article.parentElement
+          : null;
+      if (parentRoleArticle) {
+        return parentRoleArticle;
+      }
+      const outerArticle = article.parentElement && article.parentElement.closest('article, [role="article"]');
+      if (outerArticle && !findActionBar(article)) {
+        return outerArticle;
+      }
+      return article;
+    }
+
+    // 3. Non-<article> post cards, media dialogs ([role="dialog"]), or immersive video feed wrappers
+    let cur = startEl;
+    let depth = 0;
+    while (
+      cur &&
+      depth < 20 &&
+      cur !== document.body &&
+      cur !== document.documentElement &&
+      !(cur.matches && cur.matches('main, [role="main"], section, #react-root, #root'))
+    ) {
+      if (cur.matches && cur.matches('[role="dialog"], [aria-modal="true"]')) {
+        if (findActionBar(cur) && hasVideoMedia(cur)) return cur;
+        return null;
+      }
+      if (cur.querySelector && cur.querySelector('article, [role="article"]')) {
+        return null;
+      }
+      if (findActionBar(cur) && hasVideoMedia(cur)) {
+        const likes = cur.querySelectorAll(LIKE_BUTTON_SELECTOR);
+        if (likes.length <= 1) {
+          return cur;
+        }
+        return null;
+      }
+      cur = cur.parentElement;
+      depth++;
+    }
+
+    return null;
   }
 
   function processTweetArticle(article) {
     if (!article || article.nodeType !== 1) return;
-    if (!article.querySelector('[data-testid="videoPlayer"]')) return;
+    if (!hasVideoMedia(article)) return;
 
     const actionBar = findActionBar(article);
     if (!actionBar) return;
@@ -1068,28 +1710,20 @@
       return;
     }
 
-    const slot = createDownloadSlot(article);
-
-    const bookmarkBtn = actionBar.querySelector('[data-testid="bookmark"], [data-testid="removeBookmark"]');
-    const shareContainer =
-      (bookmarkBtn && bookmarkBtn.closest('div')) ||
-      actionBar.lastElementChild;
-
-    if (shareContainer && shareContainer.parentElement === actionBar) {
-      actionBar.insertBefore(slot, shareContainer.nextSibling);
-    } else {
-      actionBar.appendChild(slot);
-    }
+    const uiMode = detectActionBarUI(actionBar, article);
+    const slot = createDownloadSlot(article, uiMode);
+    insertDownloadSlot(actionBar, slot, uiMode);
 
     article.dataset.xvaultInjected = '1';
   }
 
   /* =========================================================================
-   * Performant Batched MutationObserver
+   * Performant Batched MutationObserver (with Hydration Recovery & SPA Nav)
    * ========================================================================= */
 
   const pendingTweets = new Set();
   let flushScheduled = false;
+  let lastObservedHref = (window.location && window.location.href) || '';
 
   function scheduleFlush() {
     if (flushScheduled) return;
@@ -1105,41 +1739,100 @@
     });
   }
 
+  function scanDocumentForPosts() {
+    document.querySelectorAll('[role="article"], article').forEach((postEl) => {
+      const container = findPostContainer(postEl);
+      if (container) processTweetArticle(container);
+    });
+    document.querySelectorAll(VIDEO_MEDIA_SELECTOR).forEach((mediaEl) => {
+      const container = findPostContainer(mediaEl);
+      if (container) processTweetArticle(container);
+    });
+  }
+
   function queueTweetsFromNode(node) {
     if (!node || node.nodeType !== 1) return;
     const elNode = node;
 
-    if (elNode.matches && elNode.matches('article[data-testid="tweet"]')) {
-      pendingTweets.add(elNode);
+    if (
+      elNode.id === 'xvault-popover-host' ||
+      (elNode.classList &&
+        (elNode.classList.contains('xvault-action-slot') ||
+          elNode.classList.contains('xvault-download-btn')))
+    ) {
+      return;
     }
-    if (elNode.matches && elNode.matches('[data-testid="videoPlayer"]')) {
-      const parentTweet = elNode.closest('article[data-testid="tweet"]');
-      if (parentTweet) pendingTweets.add(parentTweet);
-    }
-    if (elNode.querySelectorAll) {
-      const tweets = elNode.querySelectorAll('article[data-testid="tweet"]');
-      for (let i = 0; i < tweets.length; i++) {
-        pendingTweets.add(tweets[i]);
+
+    if (elNode.matches) {
+      if (elNode.matches('[role="article"], article, [role="dialog"], [aria-modal="true"]')) {
+        const container = findPostContainer(elNode) || elNode;
+        pendingTweets.add(container);
+      } else if (
+        elNode.matches(`${VIDEO_MEDIA_SELECTOR}, [data-engagement-action], [role="group"]`)
+      ) {
+        const parentPost = findPostContainer(elNode);
+        if (parentPost) pendingTweets.add(parentPost);
       }
-      const players = elNode.querySelectorAll('[data-testid="videoPlayer"]');
-      for (let i = 0; i < players.length; i++) {
-        const parentTweet = players[i].closest('article[data-testid="tweet"]');
-        if (parentTweet) pendingTweets.add(parentTweet);
+    }
+
+    if (elNode.querySelectorAll) {
+      const articles = elNode.querySelectorAll('[role="article"], article');
+      for (let i = 0; i < articles.length; i++) {
+        const container = findPostContainer(articles[i]);
+        if (container) pendingTweets.add(container);
+      }
+
+      const mediaNodes = elNode.querySelectorAll(VIDEO_MEDIA_SELECTOR);
+      for (let i = 0; i < mediaNodes.length; i++) {
+        const parentPost = findPostContainer(mediaNodes[i]);
+        if (parentPost) pendingTweets.add(parentPost);
+      }
+
+      // Catch late-hydrating action bars / engagement buttons appended inside an existing post
+      if (
+        articles.length === 0 &&
+        elNode.querySelector('[data-engagement-action], [role="group"]')
+      ) {
+        const parentPost = findPostContainer(elNode);
+        if (parentPost) pendingTweets.add(parentPost);
       }
     }
   }
 
   function initObservers() {
-    document.querySelectorAll('article[data-testid="tweet"]').forEach((article) => {
-      processTweetArticle(article);
-    });
+    scanDocumentForPosts();
 
     const domObserver = new MutationObserver((mutations) => {
+      const currentHref = (window.location && window.location.href) || '';
+      if (currentHref && currentHref !== lastObservedHref) {
+        lastObservedHref = currentHref;
+        if (popoverState.isOpen) closePopover();
+        syncThemeAcrossUI();
+      }
+
       for (let i = 0; i < mutations.length; i++) {
-        const added = mutations[i].addedNodes;
+        const m = mutations[i];
+        const added = m.addedNodes;
         for (let j = 0; j < added.length; j++) {
           queueTweetsFromNode(added[j]);
         }
+        // Recover cleanly if React/TanStack hydration removes an injected download button
+        const removed = m.removedNodes;
+        for (let j = 0; j < removed.length; j++) {
+          const rn = removed[j];
+          if (
+            rn &&
+            rn.nodeType === 1 &&
+            ((rn.classList && rn.classList.contains('xvault-action-slot')) ||
+              (rn.querySelector && rn.querySelector('.xvault-action-slot')))
+          ) {
+            const hostPost = findPostContainer(m.target);
+            if (hostPost) pendingTweets.add(hostPost);
+          }
+        }
+      }
+      if (popoverState.isOpen && popoverState.anchorBtn && !document.contains(popoverState.anchorBtn)) {
+        closePopover();
       }
       if (pendingTweets.size > 0) {
         scheduleFlush();
@@ -1152,10 +1845,28 @@
     });
 
     const themeObserver = new MutationObserver(() => syncThemeAcrossUI());
-    themeObserver.observe(document.body, { attributes: true, attributeFilter: ['style', 'class', 'data-theme'] });
+    themeObserver.observe(document.body, {
+      attributes: true,
+      attributeFilter: ['style', 'class', 'data-theme', 'data-color-mode']
+    });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['style', 'class', 'data-theme']
+      attributeFilter: ['style', 'class', 'data-theme', 'data-color-mode']
+    });
+
+    if (window.matchMedia) {
+      const mql = window.matchMedia('(prefers-color-scheme: dark)');
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', syncThemeAcrossUI);
+      }
+    }
+
+    window.addEventListener('popstate', () => {
+      if (popoverState.isOpen) closePopover();
+      requestAnimationFrame(() => {
+        syncThemeAcrossUI();
+        scanDocumentForPosts();
+      });
     });
   }
 
@@ -1231,6 +1942,22 @@
       }
     });
   }
+
+  // Expose read-only DOM/theme helpers for automated testing & local test harness
+  window.XVaultContent = {
+    parseThemeFromCssColor,
+    detectTheme,
+    extractMediaIdFromUrl,
+    extractStatusFromPath,
+    findVideoTarget,
+    findActionBar,
+    detectActionBarUI,
+    insertDownloadSlot,
+    findPostContainer,
+    extractTweetMeta,
+    processTweetArticle,
+    scanDocumentForPosts
+  };
 
   if (document.body) {
     initObservers();

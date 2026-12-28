@@ -45,14 +45,14 @@ node scripts/package-amo.mjs
 This runs automated AMO compliance checks (`manifest.json` schema, `data_collection_permissions`, `strict_min_version`, zero `innerHTML`/`eval`/inline scripts) and outputs:
 
 ```text
-dist/x-vault-1.0.0.zip
+dist/x-vault-1.1.0.zip
 ```
 
 To upload to the Mozilla Add-ons Developer Hub:
 
 1. Sign in to [addons.mozilla.org/developers/addon/submit/agreement](https://addons.mozilla.org/developers/addon/submit/agreement).
 2. Choose **On this site** (public listing) or **On your own** (self-distributed signed `.xpi`).
-3. Upload `dist/x-vault-1.0.0.zip`.
+3. Upload `dist/x-vault-1.1.0.zip`.
    - If AMO reports that `x-vault@local.dev` is already registered, update `browser_specific_settings.gecko.id` in `manifest.json` to your own unique ID (e.g., `x-vault@yourdomain.com`) and re-run `node scripts/package-amo.mjs`.
 4. Select **No** when asked whether your add-on uses minified/transpiled source code (all source files in the ZIP are clean, readable ES6+ JavaScript).
 

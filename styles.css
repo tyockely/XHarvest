@@ -1,16 +1,30 @@
-/* X-Vault Injected Action Bar Button Styles (Host Page) */
+/* X-Vault Injected Action Bar Button Styles (Host Page — Live x-web XDS & Legacy UI) */
 
 .xvault-action-slot {
+  box-sizing: border-box;
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
   flex-shrink: 0;
   margin-left: 2px;
   vertical-align: middle;
+  line-height: 1;
+}
+
+.xvault-action-slot[data-ui="xds"],
+.xvault-action-slot[data-ui="xds-focal"] {
+  margin-left: 0;
+  height: 20px;
+  overflow: visible;
 }
 
 .xvault-download-btn {
+  box-sizing: border-box;
   position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -18,14 +32,31 @@
   height: 34.75px;
   padding: 0;
   margin: 0;
-  border: none;
+  border: 0;
   border-radius: 9999px;
   background: transparent;
+  background-image: none;
   color: var(--xvault-icon-color, rgb(113, 118, 123));
+  font: inherit;
+  line-height: 1;
   cursor: pointer;
   outline: none;
+  appearance: none;
+  -webkit-appearance: none;
   transition: background-color 0.2s ease, color 0.2s ease, transform 0.12s ease;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* Matches live x-web timeline buttons (x-engagement-pill w-9 h-9) */
+.xvault-download-btn[data-ui="xds"] {
+  width: 36px;
+  height: 36px;
+}
+
+/* Matches live x-web focal /status/<id> buttons (x-engagement-pill w-10 h-10) */
+.xvault-download-btn[data-ui="xds-focal"] {
+  width: 40px;
+  height: 40px;
 }
 
 .xvault-download-btn:hover,
@@ -33,6 +64,10 @@
 .xvault-download-btn[aria-expanded="true"] {
   background-color: rgba(29, 155, 240, 0.12);
   color: rgb(29, 155, 240);
+}
+
+.xvault-download-btn:focus-visible {
+  box-shadow: 0 0 0 2px rgba(29, 155, 240, 0.45);
 }
 
 .xvault-download-btn:active {
@@ -43,12 +78,18 @@
   width: 18.75px;
   height: 18.75px;
   display: block;
+  flex-shrink: 0;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.9;
   stroke-linecap: round;
   stroke-linejoin: round;
   pointer-events: none;
+}
+
+.xvault-download-btn[data-ui="xds-focal"] svg {
+  width: 20px;
+  height: 20px;
 }
 
 .xvault-download-btn[data-theme="light"] {

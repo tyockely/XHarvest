@@ -45,6 +45,7 @@
       /\/tweet_video\/([A-Za-z0-9_-]+)(?:\.mp4)?/i,
       /\/ext_tw_video_thumb\/(\d+)\//i,
       /\/amplify_video_thumb\/(\d+)\//i,
+      /\/dm_video_thumb\/(\d+)\//i,
       /\/tweet_video_thumb\/([A-Za-z0-9_-]+)/i,
       /\/fixtures\/video\/([A-Za-z0-9_-]+)\//i
     ];

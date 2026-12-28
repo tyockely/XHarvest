@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -225,6 +226,523 @@ test('fMP4 (.m4s + init.mp4) remuxer parses fragments and writes standard progre
   const boxes = listTopBoxes(progressive);
   assert.deepEqual(boxes.map((b) => b.type), ['ftyp', 'moov', 'mdat']);
   assert.ok(findAscii(progressive, 'stsz') > 0);
+});
+
+/* ============================================================================
+ * Content Script Dual-UI Tests (New X.com Tailwind/XDS UI + Legacy UI)
+ * ============================================================================ */
+
+function createMiniDomEnv(opts = {}) {
+  class MiniElement {
+    constructor(tagName) {
+      this.nodeType = 1;
+      this.tagName = String(tagName).toUpperCase();
+      this.attrs = new Map();
+      this.children = [];
+      this.parentElement = null;
+      this.style = { backgroundColor: '', backgroundImage: '', colorScheme: '' };
+      this._text = '';
+      this.dataset = new Proxy(
+        {},
+        {
+          get: (_t, key) => {
+            const attr = 'data-' + String(key).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+            return this.attrs.has(attr) ? this.attrs.get(attr) : undefined;
+          },
+          set: (_t, key, val) => {
+            const attr = 'data-' + String(key).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+            this.attrs.set(attr, String(val));
+            return true;
+          }
+        }
+      );
+      this.classList = {
+        contains: (cls) => this.className.split(/\s+/).filter(Boolean).includes(cls),
+        add: (...cls) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          cls.forEach((c) => set.add(c));
+          this.className = Array.from(set).join(' ');
+        },
+        remove: (...cls) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          cls.forEach((c) => set.delete(c));
+          this.className = Array.from(set).join(' ');
+        }
+      };
+    }
+
+    get id() {
+      return this.attrs.get('id') || '';
+    }
+    set id(v) {
+      this.attrs.set('id', String(v));
+    }
+    get className() {
+      return this.attrs.get('class') || '';
+    }
+    set className(v) {
+      this.attrs.set('class', String(v));
+    }
+    get src() {
+      return this.attrs.get('src') || '';
+    }
+    set src(v) {
+      this.attrs.set('src', String(v));
+    }
+    get poster() {
+      return this.attrs.get('poster') || '';
+    }
+    set poster(v) {
+      this.attrs.set('poster', String(v));
+    }
+    get nextSibling() {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx >= 0 && idx + 1 < this.parentElement.children.length
+        ? this.parentElement.children[idx + 1]
+        : null;
+    }
+    get lastElementChild() {
+      return this.children.length ? this.children[this.children.length - 1] : null;
+    }
+    get textContent() {
+      return this._text + this.children.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+    }
+    set textContent(v) {
+      this._text = String(v);
+      this.children = [];
+    }
+    getAttribute(name) {
+      return this.attrs.has(name) ? this.attrs.get(name) : null;
+    }
+    setAttribute(name, val) {
+      this.attrs.set(name, String(val));
+    }
+    addEventListener() {}
+    dispatchEvent() {}
+    appendChild(child) {
+      if (typeof child === 'string' || child.nodeType === 3) {
+        this._text += typeof child === 'string' ? child : child.textContent;
+        return child;
+      }
+      if (child.parentElement) {
+        const idx = child.parentElement.children.indexOf(child);
+        if (idx >= 0) child.parentElement.children.splice(idx, 1);
+      }
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    insertBefore(newNode, refNode) {
+      if (!refNode) return this.appendChild(newNode);
+      const idx = this.children.indexOf(refNode);
+      if (idx < 0) return this.appendChild(newNode);
+      if (newNode.parentElement) {
+        const oldIdx = newNode.parentElement.children.indexOf(newNode);
+        if (oldIdx >= 0) newNode.parentElement.children.splice(oldIdx, 1);
+      }
+      newNode.parentElement = this;
+      this.children.splice(idx, 0, newNode);
+      return newNode;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    matches(selectorList) {
+      const selectors = selectorList.split(',').map((s) => s.trim()).filter(Boolean);
+      return selectors.some((sel) => matchSimpleSelector(this, sel));
+    }
+    closest(selectorList) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(selectorList)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll(selectorList) {
+      const out = [];
+      const walk = (node) => {
+        for (const ch of node.children) {
+          if (ch.nodeType === 1) {
+            if (ch.matches(selectorList)) out.push(ch);
+            walk(ch);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(selectorList) {
+      return this.querySelectorAll(selectorList)[0] || null;
+    }
+  }
+
+  function matchSimpleSelector(el, sel) {
+    let rest = sel;
+    // Leading tag name
+    const tagMatch = rest.match(/^([a-zA-Z0-9_-]+)/);
+    if (tagMatch) {
+      if (el.tagName !== tagMatch[1].toUpperCase()) return false;
+      rest = rest.slice(tagMatch[0].length);
+    }
+    while (rest.length > 0) {
+      if (rest[0] === '#') {
+        const m = rest.match(/^#([a-zA-Z0-9_-]+)/);
+        if (!m || el.id !== m[1]) return false;
+        rest = rest.slice(m[0].length);
+      } else if (rest[0] === '.') {
+        const m = rest.match(/^\.([a-zA-Z0-9_\\/-]+)/);
+        if (!m || !el.classList.contains(m[1].replace(/\\/g, ''))) return false;
+        rest = rest.slice(m[0].length);
+      } else if (rest[0] === '[') {
+        const m = rest.match(/^\[([a-zA-Z0-9_-]+)(?:([*^$]?=)(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/);
+        if (!m) return false;
+        const attrName = m[1];
+        const op = m[2];
+        const expected = m[3] ?? m[4] ?? m[5] ?? '';
+        const actual = el.getAttribute(attrName);
+        if (actual == null) return false;
+        if (op === '=' && actual !== expected) return false;
+        if (op === '*=' && !actual.includes(expected)) return false;
+        if (op === '^=' && !actual.startsWith(expected)) return false;
+        if (op === '$=' && !actual.endsWith(expected)) return false;
+        rest = rest.slice(m[0].length);
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function h(tag, attrs = {}, children = []) {
+    const node = new MiniElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'text') node._text = String(v);
+      else node.setAttribute(k, v);
+    }
+    for (const c of children) node.appendChild(c);
+    return node;
+  }
+
+  const documentElement = new MiniElement('html');
+  const body = new MiniElement('body');
+  body.style.backgroundColor = opts.bodyBg ?? 'rgb(0, 0, 0)';
+  documentElement.style.backgroundColor = opts.htmlBg ?? '';
+  documentElement.appendChild(body);
+
+  const document = {
+    documentElement,
+    body,
+    createElement: (tag) => new MiniElement(tag),
+    createElementNS: (_ns, tag) => new MiniElement(tag),
+    createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+    contains: (node) => documentElement.contains(node),
+    querySelector: (sel) => documentElement.querySelector(sel),
+    querySelectorAll: (sel) => documentElement.querySelectorAll(sel),
+    addEventListener() {}
+  };
+
+  const windowObj = {
+    document,
+    location: { pathname: opts.pathname || '/home' },
+    addEventListener() {},
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    getComputedStyle: (node) => node.style || { backgroundColor: '', backgroundImage: '', colorScheme: '' },
+    requestAnimationFrame: (fn) => fn(),
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    browser: { runtime: { onMessage: { addListener() {} }, sendMessage: async () => ({ ok: true }) } }
+  };
+
+  const sandbox = {
+    ...windowObj,
+    window: windowObj,
+    globalThis: windowObj,
+    setTimeout,
+    clearTimeout,
+    CustomEvent: class {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init && init.detail;
+      }
+    }
+  };
+  const src = fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8');
+  vm.runInNewContext(src, sandbox, { filename: 'content.js' });
+  return { api: windowObj.XVaultContent, document, body, documentElement, window: windowObj, h };
+}
+
+test('Theme parser supports RGB, transparent RGBA, sRGB, and Tailwind v4 OKLCH colors', () => {
+  const { api, body, documentElement } = createMiniDomEnv({
+    bodyBg: 'rgba(0, 0, 0, 0)',
+    htmlBg: 'oklch(1 0 0)'
+  });
+
+  assert.equal(api.parseThemeFromCssColor('rgb(255, 255, 255)'), 'light');
+  assert.equal(api.parseThemeFromCssColor('rgb(21, 32, 43)'), 'dim');
+  assert.equal(api.parseThemeFromCssColor('rgb(0, 0, 0)'), 'lights-out');
+  assert.equal(api.parseThemeFromCssColor('rgba(0, 0, 0, 0)'), null);
+  assert.equal(api.parseThemeFromCssColor('oklch(1 0 0)'), 'light');
+  assert.equal(api.parseThemeFromCssColor('oklch(0 0 0)'), 'lights-out');
+  assert.equal(api.parseThemeFromCssColor('oklch(0.24 0.03 245)'), 'dim');
+  assert.equal(api.parseThemeFromCssColor('oklch(0 0 0 / 0)'), null);
+  assert.equal(api.parseThemeFromCssColor('color(srgb 1 1 1)'), 'light');
+  assert.equal(api.parseThemeFromCssColor('color(srgb 0 0 0)'), 'lights-out');
+  assert.equal(api.parseThemeFromCssColor('color(srgb 0 0 0 / 0)'), null);
+
+  // Transparent body falls through to <html> OKLCH light background
+  assert.equal(api.detectTheme(), 'light');
+
+  // Switching <html> to data-theme="dark" with transparent backgrounds resolves to lights-out
+  documentElement.style.backgroundColor = 'rgba(0, 0, 0, 0)';
+  documentElement.setAttribute('data-theme', 'dark');
+  assert.equal(api.detectTheme(), 'lights-out');
+
+  // Dim background overrides generic data-theme="dark"
+  body.style.backgroundColor = 'rgb(21, 32, 43)';
+  assert.equal(api.detectTheme(), 'dim');
+});
+
+test('New x.com UI (live x-web div[role="article"] > article[role="none"] + Video role="group") injects cleanly at end of right cluster', () => {
+  const { api, body, h } = createMiniDomEnv();
+
+  const rightCluster = h('div', { class: 'flex shrink-0 items-center' }, [
+    h('div', { class: '@max-[290px]:hidden' }, [
+      h('span', { class: 'contents', 'data-engagement-action': 'bookmark' }, [
+        h('button', { type: 'button', class: 'group x-engagement-button' }, [
+          h('span', { class: 'x-engagement-pill h-9 w-9' })
+        ])
+      ])
+    ]),
+    h('button', { type: 'button', 'data-engagement-action': 'share', class: 'group x-engagement-button' }, [
+      h('span', { class: 'x-engagement-pill h-9 w-9' })
+    ])
+  ]);
+  const actionBar = h('div', { id: '_r_qj_-counts', role: 'group' }, [
+    h('div', { class: 'min-w-0 flex-1', 'data-engagement-action': 'reply' }, [h('button', { type: 'button' })]),
+    h('div', { class: 'min-w-0 flex-1', 'data-engagement-action': 'retweet' }, [h('button', { type: 'button' })]),
+    h('div', { class: 'min-w-0 flex-1', 'data-engagement-action': 'like' }, [h('button', { type: 'button' })]),
+    h('div', { class: 'min-w-0 flex-1', 'data-engagement-action': 'generic' }, [h('button', { type: 'button' })]),
+    rightCluster
+  ]);
+  // Live x-web wraps the video in a [role="group"][aria-label="Video"] container
+  const videoGroup = h('div', { 'aria-label': 'Video', role: 'group', 'data-press-control': '' }, [
+    h('div', { class: 'relative isolate z-0 flex aspect-video' }, [
+      h('video', {
+        poster: 'https://pbs.twimg.com/amplify_video_thumb/2135778443207835648/img/thumb?format=webp&name=medium'
+      }),
+      h('img', {
+        alt: 'Video thumbnail',
+        src: 'https://pbs.twimg.com/amplify_video_thumb/2135778443207835648/img/thumb?format=webp&name=medium'
+      })
+    ])
+  ]);
+  const innerArticle = h('article', { class: 'flex flex-col gap-1', role: 'none' }, [
+    h('div', {}, [h('span', { text: '@SpaceX' })]),
+    videoGroup,
+    h('div', { class: '@container' }, [actionBar])
+  ]);
+  const outerCard = h(
+    'div',
+    {
+      role: 'article',
+      'data-navigation-stop': '',
+      'data-href': '/SpaceX/status/2135780179980992920',
+      class: 'group/entry cursor-pointer'
+    },
+    [
+      h('a', { 'aria-hidden': 'true', href: '/SpaceX/status/2135780179980992920' }),
+      innerArticle
+    ]
+  );
+  body.appendChild(outerCard);
+
+  // Resolving from inner <article role="none"> or <video> must resolve to outer div[role="article"]
+  const resolved = api.findPostContainer(innerArticle);
+  assert.equal(resolved, outerCard, 'Resolves <article role="none"> to enclosing div[role="article"]');
+
+  api.processTweetArticle(resolved);
+  api.processTweetArticle(resolved); // idempotent: zero duplicates
+
+  // Must NOT inject into the Video role="group"
+  assert.equal(videoGroup.querySelectorAll('.xvault-action-slot').length, 0);
+
+  const slots = actionBar.querySelectorAll('.xvault-action-slot');
+  assert.equal(slots.length, 1, 'Injects exactly one download slot');
+  assert.equal(slots[0].parentElement, rightCluster, 'Appends inside right-hand Bookmark/Share cluster');
+  assert.equal(rightCluster.lastElementChild, slots[0], 'Appends at end of cluster after Share for React reconciliation safety');
+  assert.equal(slots[0].getAttribute('data-ui'), 'xds');
+  assert.equal(slots[0].getAttribute('data-engagement-action'), null, 'Does not spoof X internal data-engagement-action attribute');
+  assert.equal(slots[0].getAttribute('data-navigation-stop'), '', 'Prevents card navigation click bleed');
+
+  const meta = api.extractTweetMeta(resolved);
+  assert.equal(meta.author, 'SpaceX');
+  assert.equal(meta.tweetId, '2135780179980992920');
+  assert.equal(meta.mediaId, '2135778443207835648');
+});
+
+test('Live x-web focal /status/<id> post uses xds-focal sizing, appends after Share, and selects active carousel video', () => {
+  const { api, body, h } = createMiniDomEnv({ pathname: '/SpaceX/status/2135780179980992920' });
+
+  const actionBar = h('div', { role: 'group' }, [
+    h('div', { class: 'min-w-0 flex-1', 'data-engagement-action': 'reply' }, [
+      h('button', {}, [h('span', { class: 'x-engagement-pill h-10' })])
+    ]),
+    h('div', { class: 'min-w-0 flex-1', 'data-engagement-action': 'retweet' }, [
+      h('button', {}, [h('span', { class: 'x-engagement-pill h-10' })])
+    ]),
+    h('div', { class: 'min-w-0 flex-1', 'data-engagement-action': 'like' }, [
+      h('button', {}, [h('span', { class: 'x-engagement-pill h-10' })])
+    ]),
+    h('div', { class: 'min-w-0 flex-1', 'data-engagement-action': 'bookmark' }, [
+      h('button', {}, [h('span', { class: 'x-engagement-pill h-10' })])
+    ]),
+    h('button', { type: 'button', 'data-engagement-action': 'share' }, [
+      h('span', { class: 'x-engagement-pill h-10 w-10' })
+    ])
+  ]);
+  const video1 = h('video', { poster: 'https://pbs.twimg.com/amplify_video_thumb/111000111/img/a?format=webp' });
+  video1.paused = true;
+  const video2 = h('video', { poster: 'https://pbs.twimg.com/amplify_video_thumb/222000222/img/b?format=webp' });
+  video2.paused = false; // second carousel video is currently playing
+
+  const focalArticle = h('article', { class: 'flex flex-col gap-1' }, [
+    h('div', { class: '@container/post flex flex-col gap-2' }, [
+      h('div', { 'aria-label': 'Video', role: 'group' }, [video1]),
+      h('div', { 'aria-label': 'Video', role: 'group' }, [video2]),
+      h('div', { class: 'mt-3' }, [actionBar])
+    ])
+  ]);
+  body.appendChild(focalArticle);
+
+  const resolved = api.findPostContainer(focalArticle);
+  assert.equal(resolved, focalArticle);
+  api.processTweetArticle(resolved);
+
+  const slots = actionBar.querySelectorAll('.xvault-action-slot');
+  assert.equal(slots.length, 1);
+  assert.equal(actionBar.lastElementChild, slots[0], 'Appends after Share as :last-child on focal post');
+  assert.equal(slots[0].getAttribute('data-ui'), 'xds-focal');
+
+  const meta = api.extractTweetMeta(focalArticle);
+  assert.equal(meta.author, 'SpaceX');
+  assert.equal(meta.tweetId, '2135780179980992920');
+  assert.equal(meta.mediaId, '222000222', 'Selects actively playing carousel video');
+});
+
+test('New x.com UI respects embedded-tweet-frame boundaries for both outer videos and quoted videos', () => {
+  const { api, body, h } = createMiniDomEnv();
+
+  // Case 1: Outer post has its own video AND quotes another video -> prefers outer video + outer metadata
+  const outerWithOwnVideo = h('article', { class: 'group/post' }, [
+    h('div', { role: 'link', 'data-href': '/outer_author/status/1111111111' }),
+    h('video', { poster: 'https://pbs.twimg.com/ext_tw_video_thumb/555000111/pu/img/a.jpg' }),
+    h('div', { 'data-slot': 'embedded-tweet-frame' }, [
+      h('article', {}, [
+        h('div', { role: 'link', 'data-href': '/quoted_author/status/2222222222' }),
+        h('video', { poster: 'https://pbs.twimg.com/ext_tw_video_thumb/999000222/pu/img/b.jpg' })
+      ])
+    ]),
+    h('div', { role: 'group' }, [
+      h('div', { 'data-engagement-action': 'like' }),
+      h('div', { 'data-engagement-action': 'share' })
+    ])
+  ]);
+  body.appendChild(outerWithOwnVideo);
+  api.processTweetArticle(outerWithOwnVideo);
+  const meta1 = api.extractTweetMeta(outerWithOwnVideo);
+  assert.equal(meta1.author, 'outer_author');
+  assert.equal(meta1.tweetId, '1111111111');
+  assert.equal(meta1.mediaId, '555000111');
+
+  // Case 2: Outer post has NO video of its own, quotes a video -> still injects button & extracts quoted video
+  const quoteVideoOnly = h('article', { class: 'group/post' }, [
+    h('div', { role: 'link', 'data-href': '/quoter/status/3333333333' }),
+    h('div', { 'data-slot': 'embedded-tweet-frame' }, [
+      h('article', {}, [
+        h('div', { role: 'link', 'data-href': '/orig_video/status/4444444444' }),
+        h('img', { src: 'https://pbs.twimg.com/amplify_video_thumb/777888999/img/poster.jpg' })
+      ])
+    ]),
+    h('div', { role: 'group' }, [
+      h('div', { 'data-engagement-action': 'reply' }),
+      h('div', { 'data-engagement-action': 'bookmark' })
+    ])
+  ]);
+  body.appendChild(quoteVideoOnly);
+  api.processTweetArticle(quoteVideoOnly);
+  assert.equal(quoteVideoOnly.querySelectorAll('.xvault-action-slot').length, 1);
+  const meta2 = api.extractTweetMeta(quoteVideoOnly);
+  assert.equal(meta2.author, 'quoter');
+  assert.equal(meta2.tweetId, '3333333333');
+  assert.equal(meta2.mediaId, '777888999');
+});
+
+test('New x.com UI handles action bars without role="group", media dialogs, and ignores text-only posts', () => {
+  const { api, body, h } = createMiniDomEnv({ pathname: '/modal_author/status/888877776666/video/1' });
+
+  // Media dialog without <article> and action bar without role="group"
+  const bar = h('div', { class: 'flex items-center justify-between' }, [
+    h('div', { 'data-engagement-action': 'reply' }),
+    h('div', { 'data-engagement-action': 'like' }),
+    h('div', { 'data-engagement-action': 'share' })
+  ]);
+  const videoEl = h('video', { poster: 'https://pbs.twimg.com/tweet_video_thumb/GifKey_123.jpg' });
+  const dialog = h('div', { role: 'dialog', 'aria-modal': 'true' }, [videoEl, bar]);
+  body.appendChild(dialog);
+
+  const resolved = api.findPostContainer(videoEl);
+  assert.equal(resolved, dialog);
+  api.processTweetArticle(resolved);
+  assert.equal(bar.querySelectorAll('.xvault-action-slot').length, 1);
+
+  const meta = api.extractTweetMeta(dialog);
+  assert.equal(meta.author, 'modal_author');
+  assert.equal(meta.tweetId, '888877776666');
+  assert.equal(meta.mediaId, 'GifKey_123');
+
+  // Text-only post gets zero download buttons
+  const textOnly = h('article', { class: 'group/post' }, [
+    h('div', { text: 'Just text, no video' }),
+    h('div', { role: 'group' }, [
+      h('div', { 'data-engagement-action': 'like' }),
+      h('div', { 'data-engagement-action': 'share' })
+    ])
+  ]);
+  body.appendChild(textOnly);
+  api.processTweetArticle(textOnly);
+  assert.equal(textOnly.querySelectorAll('.xvault-action-slot').length, 0);
+});
+
+test('Legacy x.com UI (article[data-testid="tweet"] + videoPlayer + bookmark) remains fully supported', () => {
+  const { api, body, h } = createMiniDomEnv();
+
+  const actionBar = h('div', { role: 'group' }, [
+    h('button', { 'data-testid': 'reply' }),
+    h('button', { 'data-testid': 'like' }),
+    h('button', { 'data-testid': 'bookmark' }),
+    h('button', { 'aria-label': 'Share post' })
+  ]);
+  const legacyArticle = h('article', { 'data-testid': 'tweet' }, [
+    h('a', { href: '/nasa_demo/status/1847291047291047291' }),
+    h('div', { 'data-testid': 'videoPlayer', 'data-media-id': '1847291047291047291' }, [h('video')]),
+    actionBar
+  ]);
+  body.appendChild(legacyArticle);
+
+  api.processTweetArticle(legacyArticle);
+  const slots = actionBar.querySelectorAll('.xvault-action-slot');
+  assert.equal(slots.length, 1);
+  assert.equal(slots[0].getAttribute('data-ui'), 'legacy');
+  assert.equal(actionBar.children[3], slots[0]);
 });
 
 console.log(`\nAll ${passed} tests passed!`);
